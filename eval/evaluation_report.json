@@ -1,0 +1,7 @@
+{
+  "samples_evaluated": 2,
+  "field_accuracy_pct": 87.5,
+  "avg_processing_time_ms": 1.06,
+  "document_success_rate_pct": 100.0,
+  "document_failure_rate_pct": 0.0
+}
