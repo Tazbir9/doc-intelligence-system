@@ -21,8 +21,14 @@ interface DocSummary {
 export default function DashboardPage() {
   const [docs, setDocs] = useState<DocSummary[]>([]);
   const [selectedDoc, setSelectedDoc] = useState<any>(null);
+  const [selectedInvoiceIdx, setSelectedInvoiceIdx] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMode, setSearchMode] = useState("hybrid");
+  const [searchActive, setSearchActive] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [matchedDocIds, setMatchedDocIds] = useState<Set<string>>(new Set());
+  const [searchHits, setSearchHits] = useState<number>(0);
   const [uploading, setUploading] = useState(false);
   const [crossSrc, setCrossSrc] = useState("");
   const [crossTgt, setCrossTgt] = useState("");
@@ -50,12 +56,15 @@ export default function DashboardPage() {
     fetchDocs();
   };
 
-  const inspectDoc = async (id: string) => {
+  const inspectDoc = async (id: string, invIdx = 0) => {
     const res = await fetch(`${API_URL}/api/v1/documents/${id}`);
     if (res.ok) {
       const data = await res.json();
       setSelectedDoc(data);
-      if (data.invoices?.[0]) setEditValues(data.invoices[0]);
+      setSelectedInvoiceIdx(invIdx);
+      if (data.invoices?.[invIdx]) {
+        setEditValues(data.invoices[invIdx]);
+      }
     }
   };
 
@@ -77,7 +86,7 @@ export default function DashboardPage() {
         reviewer_note: "Corrected via Web UI",
       }),
     });
-    await inspectDoc(selectedDoc.id);
+    await inspectDoc(selectedDoc.id, selectedInvoiceIdx);
     fetchDocs();
   };
 
@@ -86,17 +95,49 @@ export default function DashboardPage() {
     fetchDocs();
   };
 
+  const handleClearSearch = () => {
+    setSearchQuery("");
+    setSearchActive(false);
+    setMatchedDocIds(new Set());
+    setSearchHits(0);
+    setSearchError(null);
+  };
+
   const handleSearch = async () => {
-    if (!searchQuery.trim()) return fetchDocs();
-    const res = await fetch(`${API_URL}/api/v1/search`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: searchQuery, mode: searchMode }),
-    });
-    if (res.ok) {
+    const q = searchQuery.trim();
+    if (!q) {
+      handleClearSearch();
+      return;
+    }
+    setSearching(true);
+    setSearchError(null);
+    try {
+      const res = await fetch(`${API_URL}/api/v1/search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: q, mode: searchMode }),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        setSearchError(`Search API error (${res.status}): ${text.slice(0, 150)}`);
+        setSearchActive(false);
+        return;
+      }
       const data = await res.json();
-      const ids = new Set(data.results.map((r: any) => r.document_id));
-      setDocs((prev) => prev.filter((d) => ids.has(d.id)));
+      const results = Array.isArray(data) ? data : (data.results ?? []);
+      const ids = new Set<string>(
+        results
+          .map((r: any) => r.document_id ?? r.doc_id ?? r.id)
+          .filter(Boolean)
+          .map(String)
+      );
+      setMatchedDocIds(ids);
+      setSearchHits(results.length);
+      setSearchActive(true);
+    } catch (err: any) {
+      setSearchError(err?.message || "Failed to reach search endpoint.");
+    } finally {
+      setSearching(false);
     }
   };
 
@@ -121,6 +162,10 @@ export default function DashboardPage() {
     return map[status] || "bg-slate-100 text-slate-700";
   };
 
+  const displayedDocs = searchActive
+    ? docs.filter((d) => matchedDocIds.has(String(d.id)))
+    : docs;
+
   return (
     <main className="max-w-7xl mx-auto p-6 space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
@@ -135,74 +180,134 @@ export default function DashboardPage() {
       </header>
 
       {/* Search Bar */}
-      <section className="flex gap-2">
-        <input
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search invoices by supplier, number, or semantic meaning..."
-          className="flex-1 border rounded-lg px-3 py-2 text-sm bg-white"
-        />
-        <select
-          value={searchMode}
-          onChange={(e) => setSearchMode(e.target.value)}
-          className="border rounded-lg px-3 py-2 text-sm bg-white"
-        >
-          <option value="hybrid">Hybrid Search</option>
-          <option value="keyword">Keyword</option>
-          <option value="semantic">Semantic</option>
-        </select>
-        <button onClick={handleSearch} className="bg-slate-900 text-white px-4 py-2 rounded-lg text-sm">
-          Search
-        </button>
+      <section className="space-y-2">
+        <div className="flex gap-2">
+          <input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+            placeholder="Search invoices by supplier, number, or semantic meaning..."
+            className="flex-1 border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <select
+            value={searchMode}
+            onChange={(e) => setSearchMode(e.target.value)}
+            className="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white text-slate-900 focus:outline-none"
+          >
+            <option value="hybrid">Hybrid Search</option>
+            <option value="keyword">Keyword</option>
+            <option value="semantic">Semantic</option>
+          </select>
+          <button
+            onClick={handleSearch}
+            disabled={searching}
+            className="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50"
+          >
+            {searching ? "Searching..." : "Search"}
+          </button>
+          {(searchActive || searchQuery) && (
+            <button
+              onClick={handleClearSearch}
+              className="border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 px-3 py-2 rounded-lg text-sm font-medium"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+
+        {searchError && (
+          <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+            {searchError}
+          </p>
+        )}
+
+        {searchActive && !searchError && (
+          <p className="text-xs text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2">
+            Found {displayedDocs.length} matching document(s) ({searchHits} match hit(s)) using <strong>{searchMode}</strong> mode.
+          </p>
+        )}
       </section>
 
       {/* Main Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Document Queue */}
-        <section className="lg:col-span-5 bg-white rounded-xl border p-4 space-y-3">
-          <h2 className="font-semibold text-slate-800">Processed Documents ({docs.length})</h2>
+        <section className="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-sm">
+          <h2 className="font-semibold text-slate-800">
+            {searchActive ? `Search Results (${displayedDocs.length})` : `Processed Documents (${docs.length})`}
+          </h2>
           <div className="divide-y max-h-[540px] overflow-y-auto">
-            {docs.map((d) => (
-              <div
-                key={d.id}
-                onClick={() => inspectDoc(d.id)}
-                className="py-3 px-2 hover:bg-slate-50 cursor-pointer flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <p className="text-sm font-medium truncate">{d.filename}</p>
-                  <p className="text-xs text-slate-500">
-                    {d.file_type.toUpperCase()} • {d.page_count} pg • {d.invoices_count} inv
-                    {d.processing_time_ms ? ` • ${d.processing_time_ms}ms` : ""}
-                  </p>
+            {displayedDocs.length === 0 ? (
+              <p className="text-sm text-slate-500 py-8 text-center">
+                {searchActive ? "No documents matched your search." : "No documents processed yet."}
+              </p>
+            ) : (
+              displayedDocs.map((d) => (
+                <div
+                  key={d.id}
+                  onClick={() => inspectDoc(d.id, 0)}
+                  className={`py-3 px-2 rounded-lg hover:bg-slate-50 cursor-pointer flex items-center justify-between gap-2 ${selectedDoc?.id === d.id ? "bg-indigo-50/60" : ""}`}
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-900 truncate">{d.filename}</p>
+                    <p className="text-xs text-slate-500">
+                      {d.file_type.toUpperCase()} • {d.page_count} pg • {d.invoices_count} inv
+                      {d.processing_time_ms ? ` • ${d.processing_time_ms}ms` : ""}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${badge(d.status)}`}>
+                      {d.status} ({d.progress_pct}%)
+                    </span>
+                    {d.status === "failed" && (
+                      <button
+                        onClick={(e) => { e.stopPropagation(); handleReprocess(d.id); }}
+                        className="text-xs text-indigo-600 hover:underline"
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${badge(d.status)}`}>
-                    {d.status} ({d.progress_pct}%)
-                  </span>
-                  {d.status === "failed" && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); handleReprocess(d.id); }}
-                      className="text-xs text-indigo-600 underline"
-                    >
-                      Retry
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </section>
 
         {/* Inspector & Manual Review */}
-        <section className="lg:col-span-7 bg-white rounded-xl border p-4 space-y-4">
+        <section className="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-4 space-y-4 shadow-sm">
           {!selectedDoc ? (
-            <p className="text-sm text-slate-500 py-12 text-center">Select a document to inspect extracted fields and validation flags.</p>
+            <p className="text-sm text-slate-500 py-12 text-center">Select a document from the left to inspect extracted fields and validation flags.</p>
           ) : (
             <>
               <div className="flex items-center justify-between border-b pb-2">
-                <h2 className="font-semibold">{selectedDoc.filename}</h2>
-                <span className={`text-xs px-2 py-1 rounded-full ${badge(selectedDoc.status)}`}>{selectedDoc.status}</span>
+                <div>
+                  <h2 className="font-semibold text-slate-900">{selectedDoc.filename}</h2>
+                  <p className="text-xs text-slate-500">{selectedDoc.invoices?.length || 0} invoice(s) extracted</p>
+                </div>
+                <span className={`text-xs px-2 py-1 rounded-full font-medium ${badge(selectedDoc.status)}`}>{selectedDoc.status}</span>
               </div>
+
+              {/* Multi-Invoice Selector Tabs */}
+              {selectedDoc.invoices?.length > 1 && (
+                <div className="flex gap-2 border-b pb-2">
+                  {selectedDoc.invoices.map((inv: any, idx: number) => (
+                    <button
+                      key={inv.id || idx}
+                      onClick={() => {
+                        setSelectedInvoiceIdx(idx);
+                        setEditValues(inv);
+                      }}
+                      className={`text-xs font-medium px-3 py-1.5 rounded-lg border transition ${
+                        selectedInvoiceIdx === idx
+                          ? "bg-indigo-600 text-white border-indigo-600"
+                          : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
+                      }`}
+                    >
+                      Invoice #{idx + 1} ({inv.invoice_number || "Unnamed"})
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {selectedDoc.validation_errors?.length > 0 && (
                 <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-1">
@@ -219,16 +324,16 @@ export default function DashboardPage() {
                 <div className="grid grid-cols-2 gap-3 text-sm">
                   {["invoice_number", "invoice_date", "supplier_name", "customer_name", "subtotal", "tax", "total", "currency"].map((field) => (
                     <label key={field} className="flex flex-col gap-1">
-                      <span className="text-xs text-slate-500 capitalize">{field.replace("_", " ")}</span>
+                      <span className="text-xs font-medium text-slate-600 capitalize">{field.replace("_", " ")}</span>
                       <input
                         value={editValues[field] ?? ""}
                         onChange={(e) => setEditValues({ ...editValues, [field]: e.target.value })}
-                        className="border rounded px-2 py-1 text-sm"
+                        className="border border-slate-300 rounded px-2.5 py-1.5 text-sm bg-white text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500 shadow-sm"
                       />
                     </label>
                   ))}
-                  <div className="col-span-2 flex justify-end">
-                    <button onClick={handleSaveCorrection} className="bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm">
+                  <div className="col-span-2 flex justify-end pt-2">
+                    <button onClick={handleSaveCorrection} className="bg-emerald-600 hover:bg-emerald-700 text-white font-medium px-4 py-2 rounded-lg text-sm shadow-sm">
                       Save Manual Correction & Re-Validate
                     </button>
                   </div>
@@ -239,19 +344,27 @@ export default function DashboardPage() {
         </section>
       </div>
 
-      {/* Cross-Verification Panel (PDF-PDF / PDF-Excel) */}
-      <section className="bg-white rounded-xl border p-4 space-y-3">
+      {/* Cross-Verification Panel */}
+      <section className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-sm">
         <h2 className="font-semibold text-slate-800">Cross-Verification (PDF-to-PDF & PDF-to-Excel)</h2>
         <div className="flex flex-wrap gap-3">
-          <select value={crossSrc} onChange={(e) => setCrossSrc(e.target.value)} className="border rounded-lg px-3 py-2 text-sm flex-1">
-            <option value="">Select Source Document...</option>
-            {docs.map((d) => <option key={d.id} value={d.id}>{d.filename} ({d.file_type})</option>)}
+          <select
+            value={crossSrc}
+            onChange={(e) => setCrossSrc(e.target.value)}
+            className="border border-slate-300 rounded-lg px-3 py-2 text-sm flex-1 bg-white text-slate-900 focus:outline-none"
+          >
+            <option value="" className="text-slate-500">Select Source Document...</option>
+            {docs.map((d) => <option key={d.id} value={d.id} className="text-slate-900">{d.filename} ({d.file_type})</option>)}
           </select>
-          <select value={crossTgt} onChange={(e) => setCrossTgt(e.target.value)} className="border rounded-lg px-3 py-2 text-sm flex-1">
-            <option value="">Select Target Document...</option>
-            {docs.map((d) => <option key={d.id} value={d.id}>{d.filename} ({d.file_type})</option>)}
+          <select
+            value={crossTgt}
+            onChange={(e) => setCrossTgt(e.target.value)}
+            className="border border-slate-300 rounded-lg px-3 py-2 text-sm flex-1 bg-white text-slate-900 focus:outline-none"
+          >
+            <option value="" className="text-slate-500">Select Target Document...</option>
+            {docs.map((d) => <option key={d.id} value={d.id} className="text-slate-900">{d.filename} ({d.file_type})</option>)}
           </select>
-          <button onClick={handleCrossVerify} className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm">
+          <button onClick={handleCrossVerify} className="bg-indigo-600 hover:bg-indigo-700 text-white font-medium px-4 py-2 rounded-lg text-sm shadow-sm">
             Run Cross-Verify
           </button>
         </div>
